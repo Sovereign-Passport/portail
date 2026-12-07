@@ -2931,17 +2931,11 @@ function assistSubmit(text) {
     if (fileContext) {
       context = Object.assign({}, context || {}, { file: fileContext.file })
     }
-    return _assistSignedBody('assist', 'plan',
+    return assistPlanRequest(
       { text: text, scope: scope, lang: _uiLang(), context: context }, scope, host)
   })
-    .then(function (resp) { return resp.text().then(function (t) {
-      var d = null; try { d = JSON.parse(t) } catch (e) { d = null }
+    .then(function (d) {
       assistSetBusy(false)
-      if (!resp.ok) {
-        assistSetStatus('')
-        assistLine('Erreur : ' + ((d && (d.detail || d.error)) || resp.status))
-        return
-      }
       if (d && d.status === 'not_possible') {
         assistSetStatus('')
         assistLine('Assist : ' + (d.message || "Cette demande n'est pas possible."))
@@ -2957,8 +2951,60 @@ function assistSubmit(text) {
       _assistDraft = ''
       assistSetStatus('')
       assistRenderPlan(d || {})
+    })
+    .catch(function (e) { assistSetBusy(false); assistSetStatus(''); assistLine('Erreur : ' + e.message) })
+}
+
+// Async plan job: the blocking /assist/plan remains the canonical contract.
+// A slow plan is collected through a signed status poll instead of holding
+// one request open past a proxy/browser ceiling.
+var ASSIST_PLAN_POLL_MS = 900
+var ASSIST_PLAN_MAX_MS  = 240000
+
+function assistPlanPoll(planId, scope, host, startedAt) {
+  return _assistSignedBody('assist', 'plan/status', { plan_id: planId }, scope, host)
+    .then(function (resp) { return resp.text().then(function (t) {
+      var d = null; try { d = JSON.parse(t) } catch (e) { d = null }
+      if (resp.status === 404) {
+        var gone = new Error('plan_expired'); gone.jobGone = true; throw gone
+      }
+      if (!resp.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status))
+      if (d && d.status === 'done') return d.plan || {}
+      if (d && d.status === 'error') {
+        throw new Error((d.detail || d.error) || 'Planificateur indisponible.')
+      }
+      if (Date.now() - startedAt > ASSIST_PLAN_MAX_MS) {
+        throw new Error(_portalT('assist.plan_timeout',
+          'Le planificateur n’a pas répondu à temps.'))
+      }
+      return new Promise(function (r) { setTimeout(r, ASSIST_PLAN_POLL_MS) })
+        .then(function () { return assistPlanPoll(planId, scope, host, startedAt) })
     })})
-    .catch(function (e) { assistSetBusy(false); assistLine('Erreur : ' + e.message) })
+}
+
+/** Plan through the async job API, falling back to the blocking planner. */
+function assistPlanRequest(payload, scope, host) {
+  return _assistSignedBody('assist', 'plan/start', payload, scope, host)
+    .then(function (resp) {
+      if (resp.status === 404 || resp.status === 405) return null
+      return resp.text().then(function (t) {
+        var d = null; try { d = JSON.parse(t) } catch (e) { d = null }
+        if (resp.status === 400) return null  // action refused by an old registry
+        if (!resp.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status))
+        if (!d || !d.plan_id) return null
+        return assistPlanPoll(d.plan_id, scope, host, Date.now())
+          .catch(function (e) { if (e && e.jobGone) return null; throw e })
+      })
+    })
+    .then(function (plan) {
+      if (plan) return plan
+      return _assistSignedBody('assist', 'plan', payload, scope, host)
+        .then(function (resp) { return resp.text().then(function (t) {
+          var d = null; try { d = JSON.parse(t) } catch (e) { d = null }
+          if (!resp.ok) throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status))
+          return d || {}
+        })})
+    })
 }
 
 function assistSend() {
