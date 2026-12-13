@@ -4826,25 +4826,30 @@ function relActive(r) {
   return r.status !== 'revoked' && r.status !== 'left'
 }
 
-/** Show the Vine management link only for an approved/admin Vine link. */
+/** The global scope dropdown is the single scope source. A Vine scope
+ *  exposes its management link; no extra visibility rule. */
 function relUpdateOpenVine() {
   var btn = document.getElementById('relOpenVine')
-  if (!btn || !relScope) return
-  var opt = relScope.options[relScope.selectedIndex]
-  var parts = opt && opt.value ? opt.value.split('|') : []
-  var kind = parts[0] || ''
-  var id = parts[1] || ''
-  var status = opt ? (opt.dataset.status || '') : ''
-  var endpoint = opt ? (opt.dataset.endpoint || '') : ''
-  if (!endpoint && kind === 'vine' && id.indexOf('did:web:') === 0) {
-    endpoint = id.slice('did:web:'.length).replace(/:/g, '/')
+  if (!btn) return
+  var scope = portalCurrentScope()
+  var endpoint = ''
+  if (scope && scope.type === 'vine' && scope.id) {
+    var vines = (_portalRelations && _portalRelations.vines) || []
+    var v = null
+    for (var i = 0; i < vines.length; i++) {
+      if (vines[i].id === scope.id || vines[i].did === scope.id) { v = vines[i]; break }
+    }
+    endpoint = (v && v.endpoint) || ''
+    if (!endpoint && scope.id.indexOf('did:web:') === 0) {
+      endpoint = scope.id.slice('did:web:'.length).replace(/:/g, '/')
+    }
   }
-  var ok = kind === 'vine' &&
-    (status === 'approved' || status === 'admin') &&
-    !!endpoint
-  btn.style.display = ok ? 'inline-flex' : 'none'
-  btn.dataset.endpoint = ok ? endpoint : ''
-  if (ok) btn.title = opt.dataset.name || ''
+  btn.style.display = endpoint ? 'inline-flex' : 'none'
+  btn.dataset.endpoint = endpoint || ''
+  if (endpoint) {
+    var opt = portalScopeEl && portalScopeEl.options[portalScopeEl.selectedIndex]
+    btn.title = opt ? opt.textContent : ''
+  }
 }
 
 function relRender(d, C) {
@@ -4924,9 +4929,9 @@ function relRender(d, C) {
   }
 
   var relOpenVineBtn = document.getElementById('relOpenVine')
-  if (relScope && !relScope._openVineBound) {
-    relScope.addEventListener('change', relUpdateOpenVine)
-    relScope._openVineBound = true
+  if (portalScopeEl && !portalScopeEl._openVineBound) {
+    portalScopeEl.addEventListener('change', relUpdateOpenVine)
+    portalScopeEl._openVineBound = true
   }
   if (relOpenVineBtn && !relOpenVineBtn._bound) {
     relOpenVineBtn._bound = true
