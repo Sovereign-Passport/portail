@@ -2417,33 +2417,6 @@ function _assistReadChecklists(scope, host) {
     })
 }
 
-/** Compact saved versions for the planner (labels only, last 5). */
-function _assistChecklistHistory(lists, scope, host) {
-  var jobs = (lists || []).slice(0, 5).map(function (cl) {
-    return _selfSignedBody('billboard', 'checklist/history', { id: cl.id }, scope, host)
-      .then(function (resp) { return resp.text() })
-      .then(function (t) {
-        var d = null; try { d = JSON.parse(t) } catch (e) { d = null }
-        if (!d || !Array.isArray(d.versions)) return null
-        return {
-          id: cl.id,
-          title: cl.title,
-          versions: d.versions.slice(0, 5).map(function (v) {
-            return {
-              version: v.version,
-              title: v.title,
-              items: (v.items || []).map(function (i) { return i.label }),
-            }
-          }),
-        }
-      })
-      .catch(function () { return null })
-  })
-  return Promise.all(jobs).then(function (out) {
-    return out.filter(function (x) { return !!x })
-  })
-}
-
 function _assistFindChecklist(lists, ref) {
   var nref = _assistNorm(ref)
   if (!nref) return lists.length === 1 ? lists[0] : null
@@ -2491,37 +2464,6 @@ function assistChecklistUpdate(a, scope, host) {
   })
 }
 
-
-/** Restore one saved version, resolved + signed here (no bypass). */
-function assistChecklistRestore(a, scope, host) {
-  var d = a.data || {}
-  var version = Number(d.version)
-  if (!Number.isInteger(version) || version < 1) {
-    return Promise.reject(new Error('version de checklist manquante'))
-  }
-  var cid = String(d.id || '').trim()
-  var ready = cid ? Promise.resolve(cid)
-    : _assistReadChecklists(scope, host).then(function (lists) {
-        var found = _assistFindChecklist(lists, String(d.ref || '').trim())
-        if (!found) throw new Error('checklist introuvable')
-        return found.id
-      })
-  return ready.then(function (id) {
-    return _assistSignedBody('billboard', 'checklist/restore',
-      { id: id, version: version }, scope, host)
-      .then(function (resp) { return resp.text().then(function (t) {
-        var r = null; try { r = JSON.parse(t) } catch (e) { r = null }
-        if (!resp.ok) {
-          throw new Error((r && (r.message || r.error)) || ('HTTP ' + resp.status))
-        }
-        var selected = bbSelectedCluster && bbSelectedCluster()
-        if (selected && selected.cluster_id === scope.id) {
-          bbLoadChecklists({ cluster_id: scope.id }, host || _assistHost())
-        }
-        return r
-      })})
-  })
-}
 
 function _assistKey(value) {
   return String(value || '').toLowerCase()
@@ -2664,12 +2606,6 @@ function assistConfirm(plan) {
         return assistChecklistUpdate(a, sc, planHost)
           .then(function () { results.push('billboard/checklist/update → OK') })
           .catch(function (e) { results.push('billboard/checklist/update → erreur (' + e.message + ')') })
-      }
-      if (a.service === 'billboard' && a.action === 'checklist/restore') {
-        touchedChecklist = true
-        return assistChecklistRestore(a, sc, planHost)
-          .then(function () { results.push('billboard/checklist/restore → OK') })
-          .catch(function (e) { results.push('billboard/checklist/restore → erreur (' + e.message + ')') })
       }
       if (a.service === 'billboard' && a.action.indexOf('checklist/') === 0) {
         touchedChecklist = true
@@ -2987,19 +2923,7 @@ function assistSubmit(text) {
   var contextPromise = Promise.resolve(null)
   if (target && /check\s*-?\s*list|checklist|lista\s+de\s+verificaci|lista\s+de\s+tareas|task\s+list/i.test(text)) {
     contextPromise = _assistReadChecklists(scope, host)
-      .then(function (lists) {
-        var ctx = { checklists: lists }
-        // A restore/undo request needs the saved versions; without them the
-        // planner can only invent deleted items.
-        if (/(r[ée]introdui|reintrodui|restaur|r[ée]cup|recuper|histor|version|undo|annul)/i.test(text)) {
-          return _assistChecklistHistory(lists, scope, host)
-            .then(function (history) {
-              if (history && history.length) ctx.checklist_history = history
-              return ctx
-            })
-        }
-        return ctx
-      })
+      .then(function (lists) { return { checklists: lists } })
       .catch(function () { return null })
   }
   contextPromise.then(function (context) {
@@ -4826,32 +4750,6 @@ function relActive(r) {
   return r.status !== 'revoked' && r.status !== 'left'
 }
 
-/** The global scope dropdown is the single scope source. A Vine scope
- *  exposes its management link; no extra visibility rule. */
-function relUpdateOpenVine() {
-  var btn = document.getElementById('relOpenVine')
-  if (!btn) return
-  var scope = portalCurrentScope()
-  var endpoint = ''
-  if (scope && scope.type === 'vine' && scope.id) {
-    var vines = (_portalRelations && _portalRelations.vines) || []
-    var v = null
-    for (var i = 0; i < vines.length; i++) {
-      if (vines[i].id === scope.id || vines[i].did === scope.id) { v = vines[i]; break }
-    }
-    endpoint = (v && v.endpoint) || ''
-    if (!endpoint && scope.id.indexOf('did:web:') === 0) {
-      endpoint = scope.id.slice('did:web:'.length).replace(/:/g, '/')
-    }
-  }
-  btn.style.display = endpoint ? 'inline-flex' : 'none'
-  btn.dataset.endpoint = endpoint || ''
-  if (endpoint) {
-    var opt = portalScopeEl && portalScopeEl.options[portalScopeEl.selectedIndex]
-    btn.title = opt ? opt.textContent : ''
-  }
-}
-
 function relRender(d, C) {
   relRenderRequestedEditor()
   var rows = []
@@ -4906,7 +4804,6 @@ function relRender(d, C) {
     o.dataset.endpoint = r.endpoint || ''
     o.dataset.status = r.status || ''
     o.dataset.role = r.role || ''
-    o.dataset.name = r.name || ''
     relScope.appendChild(o)
   })
   var globalScope = portalCurrentScope()
@@ -4928,21 +4825,6 @@ function relRender(d, C) {
     placeholder.selected = true
   }
 
-  var relOpenVineBtn = document.getElementById('relOpenVine')
-  if (portalScopeEl && !portalScopeEl._openVineBound) {
-    portalScopeEl.addEventListener('change', relUpdateOpenVine)
-    portalScopeEl._openVineBound = true
-  }
-  if (relOpenVineBtn && !relOpenVineBtn._bound) {
-    relOpenVineBtn._bound = true
-    relOpenVineBtn.addEventListener('click', function () {
-      var ep = this.dataset.endpoint || ''
-      if (!ep) return
-      var url = /^https?:\/\//i.test(ep) ? ep : 'https://' + ep
-      window.open(url, '_blank', 'noopener')
-    })
-  }
-  relUpdateOpenVine()
   relRenderGrants()
   relLoadMembers()
 }
