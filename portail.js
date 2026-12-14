@@ -1891,7 +1891,79 @@ function portalScopeChanged() {
   if (servicePanels.billboard && !servicePanels.billboard.hasAttribute('hidden')) updateBillboardComposer()
   _relResetInvite()
   if (servicePanels.relations && !servicePanels.relations.hasAttribute('hidden')) relInit()
+  _agentButtonSync()
 }
+
+// ── Open the Agent (Orbit) via a signed capability link ──────────
+// The Switchboard owns the Orbit address (agent/open); the Portail signs a
+// short-lived capability with the holder key and opens it. On the same LAN the
+// Vine UI hosts the Agent (iframe); otherwise the Orbit domain is opened.
+var agentOpenBtn = document.getElementById('agentOpenBtn')
+
+function _agentCap(scope) {
+  if (!_unlockedVault) throw new Error('locked')
+  var payload = {
+    did: _holderDid(),
+    jwk: _unlockedVault.keys.publicKey,
+    act: 'agent',
+    exp: Date.now() + 10 * 60 * 1000,
+  }
+  var bytes = JSON.stringify(payload)
+  return importPrivateKey(_unlockedVault.keys.privateKey)
+    .then(function (pk) { return edSign(pk, bytes) })
+    .then(function (sig) { return toB64url(enc(bytes)) + '.' + sig })
+}
+
+// Best-effort LAN check: the Vine's /agent route is NOT in its public
+// allowlist, so only a same-LAN browser reaches it. Off-LAN this rejects
+// (DNS, timeout, or a Local-Network-Access block) and we use the Orbit domain.
+function _probeVine(endpoint) {
+  return new Promise(function (resolve) {
+    var done = false
+    var ctrl = new AbortController()
+    var timer = setTimeout(function () {
+      if (done) return; done = true; ctrl.abort(); resolve(false)
+    }, 1500)
+    fetch('https://' + endpoint + '/agent',
+          { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
+      .then(function () { if (!done) { done = true; clearTimeout(timer); resolve(true) } })
+      .catch(function () { if (!done) { done = true; clearTimeout(timer); resolve(false) } })
+  })
+}
+
+function openAgent() {
+  var scope = portalCurrentScope()
+  if (!scope || !_unlockedVault) return
+  var endpoint = (scope.type === 'vine' && scope.id.indexOf('did:web:') === 0)
+    ? scope.id.slice('did:web:'.length) : null
+
+  _selfSignedBody('agent', 'open', {}, scope)
+    .then(function (r) { return r.json() })
+    .then(function (res) {
+      if (!res || !res.url) throw new Error('no url')
+      return _agentCap(scope).then(function (cap) {
+        var orbitUrl = res.url.replace(/\/+$/, '') + '/#cap=' + encodeURIComponent(cap)
+        if (!endpoint) { window.open(orbitUrl, '_blank', 'noopener'); return }
+        return _probeVine(endpoint).then(function (onLan) {
+          var url = onLan
+            ? 'https://' + endpoint + '/agent#cap=' + encodeURIComponent(cap)
+            : orbitUrl
+          window.open(url, '_blank', 'noopener')
+        })
+      })
+    })
+    .catch(function () { /* nothing opened on failure */ })
+}
+
+function _agentButtonSync() {
+  if (!agentOpenBtn) return
+  var scope = portalCurrentScope()
+  var isVine = !!(scope && scope.type === 'vine')
+  agentOpenBtn.style.display = (isVine && _unlockedVault) ? '' : 'none'
+}
+
+if (agentOpenBtn) agentOpenBtn.addEventListener('click', openAgent)
+_agentButtonSync()
 
 if (portalScopeEl) portalScopeEl.addEventListener('change', portalScopeChanged)
 portalScopeInit()
