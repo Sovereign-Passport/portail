@@ -1906,7 +1906,7 @@ function _agentCap(scope) {
     did: _holderDid(),
     jwk: _unlockedVault.keys.publicKey,
     act: 'agent',
-    exp: Date.now() + 10 * 60 * 1000,
+    exp: Date.now() + 12 * 60 * 60 * 1000,
   }
   var bytes = JSON.stringify(payload)
   return importPrivateKey(_unlockedVault.keys.privateKey)
