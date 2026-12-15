@@ -1914,18 +1914,20 @@ function _agentCap(scope) {
     .then(function (sig) { return toB64url(enc(bytes)) + '.' + sig })
 }
 
-// Best-effort LAN check: the Vine's /agent route is NOT in its public
-// allowlist, so only a same-LAN browser reaches it. Off-LAN this rejects
-// (DNS, timeout, or a Local-Network-Access block) and we use the Orbit domain.
+// LAN check: /api/agent/cap is NOT in the Vine's public allowlist, so from the
+// Internet the proxy answers 403 WITHOUT CORS and the fetch rejects. On the LAN
+// the Vine answers (with CORS + Private-Network-Access allowed), so the fetch
+// resolves. This distinguishes a true LAN from a Vine name that also resolves
+// publicly (mdusl is on Cloudflare).
 function _probeVine(endpoint) {
   return new Promise(function (resolve) {
     var done = false
     var ctrl = new AbortController()
     var timer = setTimeout(function () {
       if (done) return; done = true; ctrl.abort(); resolve(false)
-    }, 1500)
-    fetch('https://' + endpoint + '/agent',
-          { mode: 'no-cors', cache: 'no-store', signal: ctrl.signal })
+    }, 2500)
+    fetch('https://' + endpoint + '/api/agent/cap',
+          { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: ctrl.signal })
       .then(function () { if (!done) { done = true; clearTimeout(timer); resolve(true) } })
       .catch(function () { if (!done) { done = true; clearTimeout(timer); resolve(false) } })
   })
